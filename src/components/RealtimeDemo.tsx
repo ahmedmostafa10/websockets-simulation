@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
 import {
   Activity,
   Zap,
@@ -20,15 +20,15 @@ interface LogEntry {
   timestamp: string;
 }
 
-  interface NetworkActivity {
-    id: number;
-    direction: "request" | "response";
-    size: number;
-    label: string;
-    method: MethodKey;
-    timestamp: number;
-    packet?: { type: string; data: LayeredPacketData };
-  }
+interface NetworkActivity {
+  id: number;
+  direction: "request" | "response";
+  size: number;
+  label: string;
+  method: MethodKey;
+  timestamp: number;
+  packet?: { type: string; data: LayeredPacketData };
+}
 
 interface TcpLayer {
   sourcePort?: number;
@@ -104,6 +104,7 @@ interface CapturedPacket {
 const RealtimeDemo = () => {
   const [activeMethod, setActiveMethod] = useState<MethodKey>("websocket");
   const [isRunning, setIsRunning] = useState(false);
+  const [currentStep, setCurrentStep] = useState(0);
   const [connectionLog, setConnectionLog] = useState<LogEntry[]>([]);
   const [networkActivity, setNetworkActivity] = useState<NetworkActivity[]>([]);
   const [totalBytes, setTotalBytes] = useState<Record<MethodKey, number>>({
@@ -119,6 +120,14 @@ const RealtimeDemo = () => {
 
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const messageCountRef = useRef(0);
+  const stepTimeoutRefs = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const pollCycleRef = useRef(0);
+  const longPollingStateRef = useRef({
+    pollNumber: 0,
+    responseCount: 0,
+    isTimeout: false,
+    connectionClosed: false,
+  });
 
   const methods = {
     websocket: {
@@ -576,6 +585,11 @@ Content-Type: application/json
 Content-Length: 45
 
 {"messages": [], "hasNew": false}`,
+      responseWithData: `HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 120
+
+{"messages": [{"id": 1, "text": "New message"}, {"id": 2, "text": "Another update"}], "hasNew": true}`,
       requestSize: 145,
       responseSize: 112,
       emptyResponseSize: 85,
@@ -583,29 +597,73 @@ Content-Length: 45
         syn: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 54322, destPort: 443, flags: "SYN", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54322,
+              destPort: 443,
+              flags: "SYN",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         synAck: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54322, flags: "SYN, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54322,
+              flags: "SYN, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         ack: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 54322, destPort: 443, flags: "ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54322,
+              destPort: 443,
+              flags: "ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         tlsClientHello: {
           totalSize: 256,
           layers: {
-            tcp: { sourcePort: 54322, destPort: 443, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54322,
+              destPort: 443,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
             http: {
               version: "TLS 1.3",
               statusText: "ClientHello",
@@ -618,8 +676,19 @@ Content-Length: 45
         tlsServerHello: {
           totalSize: 240,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54322, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54322,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
             http: {
               version: "TLS 1.3",
               statusText: "ServerHello",
@@ -632,17 +701,51 @@ Content-Length: 45
         tlsServerFinished: {
           totalSize: 96,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54322, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "Finished (server)", headers: { ChangeCipherSpec: "1" }, body: "Server Finished", headerSize: 36 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54322,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "Finished (server)",
+              headers: { ChangeCipherSpec: "1" },
+              body: "Server Finished",
+              headerSize: 36,
+            },
           },
         },
         tlsClientFinished: {
           totalSize: 96,
           layers: {
-            tcp: { sourcePort: 54322, destPort: 443, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "Finished (client)", headers: { ChangeCipherSpec: "1" }, body: "Client Finished", headerSize: 36 },
+            tcp: {
+              sourcePort: 54322,
+              destPort: 443,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "Finished (client)",
+              headers: { ChangeCipherSpec: "1" },
+              body: "Client Finished",
+              headerSize: 36,
+            },
           },
         },
         request: {
@@ -714,6 +817,40 @@ Content-Length: 45
             },
           },
         },
+        responseWithData: {
+          totalSize: 252,
+          layers: {
+            tcp: {
+              sourcePort: 443,
+              destPort: 54322,
+              seqNum: 3000,
+              ackNum: 2225,
+              flags: "PSH, ACK",
+              windowSize: 65535,
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              ttl: 64,
+              headerSize: 20,
+            },
+            http: {
+              version: "HTTP/1.1",
+              statusCode: 200,
+              statusText: "OK",
+              headers: {
+                "Content-Type": "application/json",
+                "Content-Length": "120",
+                Connection: "keep-alive",
+              },
+              body: '{"messages":[{"id":1,"text":"New message"},{"id":2,"text":"Another update"}],"hasNew":true}',
+              headerSize: 92,
+            },
+          },
+        },
         fin: {
           totalSize: 54,
           layers: {
@@ -721,6 +858,60 @@ Content-Length: 45
               sourcePort: 54322,
               destPort: 443,
               flags: "FIN, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+          },
+        },
+        finAck: {
+          totalSize: 54,
+          layers: {
+            tcp: {
+              sourcePort: 443,
+              destPort: 54322,
+              flags: "ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+          },
+        },
+        finServer: {
+          totalSize: 54,
+          layers: {
+            tcp: {
+              sourcePort: 443,
+              destPort: 54322,
+              flags: "FIN, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+          },
+        },
+        finAckClient: {
+          totalSize: 54,
+          layers: {
+            tcp: {
+              sourcePort: 54322,
+              destPort: 443,
+              flags: "ACK",
               headerSize: 20,
             },
             ip: {
@@ -860,54 +1051,155 @@ Content-Length: 52
         syn: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 54324, destPort: 443, flags: "SYN", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54324,
+              destPort: 443,
+              flags: "SYN",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         synAck: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54324, flags: "SYN, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54324,
+              flags: "SYN, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         ack: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 54324, destPort: 443, flags: "ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54324,
+              destPort: 443,
+              flags: "ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         tlsClientHello: {
           totalSize: 256,
           layers: {
-            tcp: { sourcePort: 54324, destPort: 443, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "ClientHello", headers: { SNI: "example.com" }, body: "ClientHello for long-held socket", headerSize: 36 },
+            tcp: {
+              sourcePort: 54324,
+              destPort: 443,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "ClientHello",
+              headers: { SNI: "example.com" },
+              body: "ClientHello for long-held socket",
+              headerSize: 36,
+            },
           },
         },
         tlsServerHello: {
           totalSize: 240,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54324, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "ServerHello", headers: { CipherSuite: "TLS_AES_128_GCM_SHA256" }, body: "ServerHello + certificate", headerSize: 32 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54324,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "ServerHello",
+              headers: { CipherSuite: "TLS_AES_128_GCM_SHA256" },
+              body: "ServerHello + certificate",
+              headerSize: 32,
+            },
           },
         },
         tlsServerFinished: {
           totalSize: 96,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54324, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "Finished (server)", headers: { ChangeCipherSpec: "1" }, body: "Server Finished", headerSize: 36 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54324,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "Finished (server)",
+              headers: { ChangeCipherSpec: "1" },
+              body: "Server Finished",
+              headerSize: 36,
+            },
           },
         },
         tlsClientFinished: {
           totalSize: 96,
           layers: {
-            tcp: { sourcePort: 54324, destPort: 443, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "Finished (client)", headers: { ChangeCipherSpec: "1" }, body: "Client Finished", headerSize: 36 },
+            tcp: {
+              sourcePort: 54324,
+              destPort: 443,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "Finished (client)",
+              headers: { ChangeCipherSpec: "1" },
+              body: "Client Finished",
+              headerSize: 36,
+            },
           },
         },
         request: {
@@ -1104,54 +1396,155 @@ data: {"type":"update","value":42}
         syn: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 54323, destPort: 443, flags: "SYN", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54323,
+              destPort: 443,
+              flags: "SYN",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         synAck: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54323, flags: "SYN, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54323,
+              flags: "SYN, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         ack: {
           totalSize: 54,
           layers: {
-            tcp: { sourcePort: 54323, destPort: 443, flags: "ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
+            tcp: {
+              sourcePort: 54323,
+              destPort: 443,
+              flags: "ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
           },
         },
         tlsClientHello: {
           totalSize: 256,
           layers: {
-            tcp: { sourcePort: 54323, destPort: 443, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "ClientHello", headers: { SNI: "example.com" }, body: "ClientHello for streaming", headerSize: 36 },
+            tcp: {
+              sourcePort: 54323,
+              destPort: 443,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "ClientHello",
+              headers: { SNI: "example.com" },
+              body: "ClientHello for streaming",
+              headerSize: 36,
+            },
           },
         },
         tlsServerHello: {
           totalSize: 240,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54323, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "ServerHello", headers: { CipherSuite: "TLS_AES_128_GCM_SHA256" }, body: "ServerHello + certificate", headerSize: 32 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54323,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "ServerHello",
+              headers: { CipherSuite: "TLS_AES_128_GCM_SHA256" },
+              body: "ServerHello + certificate",
+              headerSize: 32,
+            },
           },
         },
         tlsServerFinished: {
           totalSize: 96,
           layers: {
-            tcp: { sourcePort: 443, destPort: 54323, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "93.184.216.34", destIP: "192.168.1.100", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "Finished (server)", headers: { ChangeCipherSpec: "1" }, body: "Server Finished", headerSize: 36 },
+            tcp: {
+              sourcePort: 443,
+              destPort: 54323,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "93.184.216.34",
+              destIP: "192.168.1.100",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "Finished (server)",
+              headers: { ChangeCipherSpec: "1" },
+              body: "Server Finished",
+              headerSize: 36,
+            },
           },
         },
         tlsClientFinished: {
           totalSize: 96,
           layers: {
-            tcp: { sourcePort: 54323, destPort: 443, flags: "PSH, ACK", headerSize: 20 },
-            ip: { version: 4, sourceIP: "192.168.1.100", destIP: "93.184.216.34", protocol: "TCP", headerSize: 20 },
-            http: { version: "TLS 1.3", statusText: "Finished (client)", headers: { ChangeCipherSpec: "1" }, body: "Client Finished", headerSize: 36 },
+            tcp: {
+              sourcePort: 54323,
+              destPort: 443,
+              flags: "PSH, ACK",
+              headerSize: 20,
+            },
+            ip: {
+              version: 4,
+              sourceIP: "192.168.1.100",
+              destIP: "93.184.216.34",
+              protocol: "TCP",
+              headerSize: 20,
+            },
+            http: {
+              version: "TLS 1.3",
+              statusText: "Finished (client)",
+              headers: { ChangeCipherSpec: "1" },
+              body: "Client Finished",
+              headerSize: 36,
+            },
           },
         },
         connect: {
@@ -1348,7 +1741,6 @@ data: {"type":"update","value":42}`,
   };
 
   const addLog = (message: string, type = "info") => {
-    if (!isRunning) return;
     const log: LogEntry = {
       id: Date.now() + Math.random(),
       message,
@@ -1369,7 +1761,9 @@ data: {"type":"update","value":42}`,
 
     // Log when the activity actually starts animating (synchronized)
     addLog(
-      `[${next.method}] ${next.direction === "request" ? "→" : "←"} ${next.label} (${next.size} bytes)`,
+      `[${next.method}] ${next.direction === "request" ? "→" : "←"} ${
+        next.label
+      } (${next.size} bytes)`,
       next.direction === "request" ? "request" : "response"
     );
 
@@ -1377,7 +1771,12 @@ data: {"type":"update","value":42}`,
 
     // Create synchronized packet capture when animation starts
     if (next.packet) {
-      createPacket(next.packet.type, next.direction, next.method, next.packet.data);
+      createPacket(
+        next.packet.type,
+        next.direction,
+        next.method,
+        next.packet.data
+      );
     }
 
     setTotalBytes((prev) => ({
@@ -1404,7 +1803,6 @@ data: {"type":"update","value":42}`,
     method: MethodKey,
     packet?: { type: string; data: LayeredPacketData }
   ) => {
-    if (!isRunning) return;
     const activity: NetworkActivity = {
       id: Date.now() + Math.random(),
       direction,
@@ -1424,17 +1822,6 @@ data: {"type":"update","value":42}`,
     method: MethodKey,
     data: LayeredPacketData
   ) => {
-    if (!isRunning) {
-      // still return a packet object for type consistency but avoid state updates
-      return {
-        id: Date.now() + Math.random(),
-        type,
-        direction,
-        method,
-        data,
-        timestamp: new Date().toLocaleTimeString(),
-      } as CapturedPacket;
-    }
     const packet: CapturedPacket = {
       id: Date.now() + Math.random(),
       type,
@@ -1448,35 +1835,27 @@ data: {"type":"update","value":42}`,
     return packet;
   };
 
-  const simulateWebSocket = () => {
+  // @ts-ignore - Reserved for future automatic simulation mode
+  const _simulateWebSocket = () => {
     if (messageCountRef.current === 0) {
       addLog("Starting TCP 3-way handshake...", "handshake");
-      enqueueNetworkActivity(
-        "request",
-        54,
-        "TCP SYN",
-        "websocket",
-        { type: "TCP SYN", data: methods.websocket.layered.syn }
-      );
+      enqueueNetworkActivity("request", 54, "TCP SYN", "websocket", {
+        type: "TCP SYN",
+        data: methods.websocket.layered.syn,
+      });
 
       setTimeout(() => {
-        enqueueNetworkActivity(
-          "response",
-          54,
-          "TCP SYN-ACK",
-          "websocket",
-          { type: "TCP SYN-ACK", data: methods.websocket.layered.synAck }
-        );
+        enqueueNetworkActivity("response", 54, "TCP SYN-ACK", "websocket", {
+          type: "TCP SYN-ACK",
+          data: methods.websocket.layered.synAck,
+        });
       }, 120);
 
       setTimeout(() => {
-        enqueueNetworkActivity(
-          "request",
-          54,
-          "TCP ACK",
-          "websocket",
-          { type: "TCP ACK", data: methods.websocket.layered.ack }
-        );
+        enqueueNetworkActivity("request", 54, "TCP ACK", "websocket", {
+          type: "TCP ACK",
+          data: methods.websocket.layered.ack,
+        });
         addLog("TCP session established", "success");
       }, 200);
 
@@ -1488,7 +1867,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.layered.tlsClientHello.totalSize,
           "TLS ClientHello",
           "websocket",
-          { type: "TLS ClientHello", data: methods.websocket.layered.tlsClientHello }
+          {
+            type: "TLS ClientHello",
+            data: methods.websocket.layered.tlsClientHello,
+          }
         );
       }, 320);
 
@@ -1499,7 +1881,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.layered.tlsServerHello.totalSize,
           "TLS ServerHello",
           "websocket",
-          { type: "TLS ServerHello", data: methods.websocket.layered.tlsServerHello }
+          {
+            type: "TLS ServerHello",
+            data: methods.websocket.layered.tlsServerHello,
+          }
         );
       }, 520);
 
@@ -1510,7 +1895,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.layered.tlsServerFinished.totalSize,
           "TLS Finished (server)",
           "websocket",
-          { type: "TLS Finished (server)", data: methods.websocket.layered.tlsServerFinished }
+          {
+            type: "TLS Finished (server)",
+            data: methods.websocket.layered.tlsServerFinished,
+          }
         );
       }, 600);
 
@@ -1521,7 +1909,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.layered.tlsClientFinished.totalSize,
           "TLS Finished (client)",
           "websocket",
-          { type: "TLS Finished (client)", data: methods.websocket.layered.tlsClientFinished }
+          {
+            type: "TLS Finished (client)",
+            data: methods.websocket.layered.tlsClientFinished,
+          }
         );
       }, 660);
 
@@ -1533,7 +1924,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.handshake.requestSize,
           "HTTP Upgrade",
           "websocket",
-          { type: "WS Handshake Request", data: methods.websocket.layered.handshakeRequest }
+          {
+            type: "WS Handshake Request",
+            data: methods.websocket.layered.handshakeRequest,
+          }
         );
       }, 700);
 
@@ -1544,7 +1938,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.handshake.responseSize,
           "101 Switching Protocols",
           "websocket",
-          { type: "WS Handshake Response", data: methods.websocket.layered.handshakeResponse }
+          {
+            type: "WS Handshake Response",
+            data: methods.websocket.layered.handshakeResponse,
+          }
         );
         addLog("✓ WebSocket connection established (persistent)", "success");
       }, 880);
@@ -1559,7 +1956,10 @@ data: {"type":"update","value":42}`,
         methods.websocket.message.size,
         `Frame ${n} (client)`,
         "websocket",
-        { type: `WS Data Frame #${n} (client)`, data: methods.websocket.layered.dataFrame }
+        {
+          type: `WS Data Frame #${n} (client)`,
+          data: methods.websocket.layered.dataFrame,
+        }
       );
       addLog(
         `Sent data frame (${methods.websocket.message.size} bytes)`,
@@ -1572,7 +1972,10 @@ data: {"type":"update","value":42}`,
           methods.websocket.message.size,
           `Frame ${n} (server)`,
           "websocket",
-          { type: `WS Data Frame #${n} (server)`, data: methods.websocket.layered.dataFrame }
+          {
+            type: `WS Data Frame #${n} (server)`,
+            data: methods.websocket.layered.dataFrame,
+          }
         );
         addLog(
           `Received data frame (${methods.websocket.message.size} bytes)`,
@@ -1582,120 +1985,162 @@ data: {"type":"update","value":42}`,
     }, 1200);
   };
 
-  const simulatePolling = () => {
+  // @ts-ignore - Reserved for future automatic simulation mode
+  const _simulatePolling = () => {
     messageCountRef.current++;
-    // Full setup per poll: TCP 3-way + TLS handshake
-    addLog("TCP handshake for poll", "handshake");
-    enqueueNetworkActivity(
-      "request",
-      methods.polling.layered.syn.totalSize,
-      "TCP SYN",
-      "polling",
-      { type: "TCP SYN", data: methods.polling.layered.syn }
-    );
-    setTimeout(() => {
-      enqueueNetworkActivity(
-        "response",
-        methods.polling.layered.synAck.totalSize,
-        "TCP SYN-ACK",
-        "polling",
-        { type: "TCP SYN-ACK", data: methods.polling.layered.synAck }
-      );
-    }, 120);
-    setTimeout(() => {
-      enqueueNetworkActivity(
-        "request",
-        methods.polling.layered.ack.totalSize,
-        "TCP ACK",
-        "polling",
-        { type: "TCP ACK", data: methods.polling.layered.ack }
-      );
-      addLog("TCP session established", "success");
-    }, 200);
-    setTimeout(() => {
-      addLog("TLS ClientHello (poll)", "request");
-      enqueueNetworkActivity(
-        "request",
-        methods.polling.layered.tlsClientHello.totalSize,
-        "TLS ClientHello",
-        "polling",
-        { type: "TLS ClientHello", data: methods.polling.layered.tlsClientHello }
-      );
-    }, 320);
-    setTimeout(() => {
-      addLog("TLS ServerHello (poll)", "success");
-      enqueueNetworkActivity(
-        "response",
-        methods.polling.layered.tlsServerHello.totalSize,
-        "TLS ServerHello",
-        "polling",
-        { type: "TLS ServerHello", data: methods.polling.layered.tlsServerHello }
-      );
-    }, 480);
-    setTimeout(() => {
-      addLog("TLS Finished (server)", "success");
-      enqueueNetworkActivity(
-        "response",
-        methods.polling.layered.tlsServerFinished.totalSize,
-        "TLS Finished (server)",
-        "polling",
-        { type: "TLS Finished (server)", data: methods.polling.layered.tlsServerFinished }
-      );
-    }, 550);
-    setTimeout(() => {
-      addLog("TLS Finished (client)", "request");
-      enqueueNetworkActivity(
-        "request",
-        methods.polling.layered.tlsClientFinished.totalSize,
-        "TLS Finished (client)",
-        "polling",
-        { type: "TLS Finished (client)", data: methods.polling.layered.tlsClientFinished }
-      );
-      addLog("TLS secure channel established", "success");
-    }, 610);
-
-    // Show multiple requests including empty ones
-    const hasData = Math.random() > 0.6;
-
-    setTimeout(() => {
-      enqueueNetworkActivity(
-        "request",
-        methods.polling.requestSize,
-        `Poll Request #${messageCountRef.current}`,
-        "polling",
-        { type: "HTTP GET Request", data: methods.polling.layered.request }
-      );
-      addLog(`Sending GET request #${messageCountRef.current}`, "request");
-    }, 700);
-
-    setTimeout(() => {
-      if (hasData) {
-        enqueueNetworkActivity(
-          "response",
-          methods.polling.responseSize,
-          "200 OK (with data)",
-          "polling",
-          { type: "HTTP 200 (with data)", data: methods.polling.layered.response }
-        );
-        addLog(
-          `✓ Received new data (${methods.polling.responseSize} bytes)`,
-          "data"
-        );
-      } else {
-        enqueueNetworkActivity(
-          "response",
-          methods.polling.emptyResponseSize,
-          "200 OK (empty)",
-          "polling",
-          { type: "HTTP 200 (empty)", data: methods.polling.layered.response }
-        );
-        addLog(
-          `No new data (${methods.polling.emptyResponseSize} bytes wasted)`,
-          "empty"
-        );
-      }
-      addLog("Connection closed - will reconnect in 3s", "info");
+    
+    // Multiple complete polling cycles
+    // Each cycle: TCP handshake → TLS → Request → Response → FIN sequence
+    const pollCycles = [
+      { hasData: false }, // Cycle 1: empty response
+      { hasData: true },  // Cycle 2: full response
+      { hasData: false }, // Cycle 3: empty response
+    ];
+    
+    const CYCLE_DELAY = 2500; // Delay between cycles
+    
+    pollCycles.forEach((cycle, cycleIndex) => {
+      const cycleNumber = cycleIndex + 1;
+      const baseDelay = cycleIndex * CYCLE_DELAY;
+      
+      // TCP 3-way handshake
       setTimeout(() => {
+        addLog(`[Cycle ${cycleNumber}] TCP handshake for poll`, "handshake");
+        enqueueNetworkActivity(
+          "request",
+          methods.polling.layered.syn.totalSize,
+          "TCP SYN",
+          "polling",
+          { type: "TCP SYN", data: methods.polling.layered.syn }
+        );
+      }, baseDelay);
+      
+      setTimeout(() => {
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.layered.synAck.totalSize,
+          "TCP SYN-ACK",
+          "polling",
+          { type: "TCP SYN-ACK", data: methods.polling.layered.synAck }
+        );
+      }, baseDelay + 120);
+      
+      setTimeout(() => {
+        enqueueNetworkActivity(
+          "request",
+          methods.polling.layered.ack.totalSize,
+          "TCP ACK",
+          "polling",
+          { type: "TCP ACK", data: methods.polling.layered.ack }
+        );
+        addLog("TCP session established", "success");
+      }, baseDelay + 200);
+      
+      // TLS handshake
+      setTimeout(() => {
+        addLog("TLS ClientHello (poll)", "request");
+        enqueueNetworkActivity(
+          "request",
+          methods.polling.layered.tlsClientHello.totalSize,
+          "TLS ClientHello",
+          "polling",
+          {
+            type: "TLS ClientHello",
+            data: methods.polling.layered.tlsClientHello,
+          }
+        );
+      }, baseDelay + 320);
+      
+      setTimeout(() => {
+        addLog("TLS ServerHello (poll)", "success");
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.layered.tlsServerHello.totalSize,
+          "TLS ServerHello",
+          "polling",
+          {
+            type: "TLS ServerHello",
+            data: methods.polling.layered.tlsServerHello,
+          }
+        );
+      }, baseDelay + 480);
+      
+      setTimeout(() => {
+        addLog("TLS Finished (server)", "success");
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.layered.tlsServerFinished.totalSize,
+          "TLS Finished (server)",
+          "polling",
+          {
+            type: "TLS Finished (server)",
+            data: methods.polling.layered.tlsServerFinished,
+          }
+        );
+      }, baseDelay + 550);
+      
+      setTimeout(() => {
+        addLog("TLS Finished (client)", "request");
+        enqueueNetworkActivity(
+          "request",
+          methods.polling.layered.tlsClientFinished.totalSize,
+          "TLS Finished (client)",
+          "polling",
+          {
+            type: "TLS Finished (client)",
+            data: methods.polling.layered.tlsClientFinished,
+          }
+        );
+        addLog("TLS secure channel established", "success");
+      }, baseDelay + 610);
+      
+      // HTTP Request
+      setTimeout(() => {
+        enqueueNetworkActivity(
+          "request",
+          methods.polling.requestSize,
+          `Poll Request #${cycleNumber}`,
+          "polling",
+          { type: "HTTP GET Request", data: methods.polling.layered.request }
+        );
+        addLog(`Sending GET request #${cycleNumber}`, "request");
+      }, baseDelay + 700);
+      
+      // HTTP Response
+      setTimeout(() => {
+        if (cycle.hasData) {
+          enqueueNetworkActivity(
+            "response",
+            methods.polling.responseSize,
+            `200 OK (with data) - Poll #${cycleNumber}`,
+            "polling",
+            {
+              type: "HTTP 200 (with data)",
+              data: methods.polling.layered.responseWithData,
+            }
+          );
+          addLog(
+            `✓ Received new data (${methods.polling.responseSize} bytes) - Poll #${cycleNumber}`,
+            "data"
+          );
+        } else {
+          enqueueNetworkActivity(
+            "response",
+            methods.polling.emptyResponseSize,
+            `200 OK (empty) - Poll #${cycleNumber}`,
+            "polling",
+            { type: "HTTP 200 (empty)", data: methods.polling.layered.response }
+          );
+          addLog(
+            `No new data (${methods.polling.emptyResponseSize} bytes wasted) - Poll #${cycleNumber}`,
+            "empty"
+          );
+        }
+      }, baseDelay + 900);
+      
+      // FIN sequence: FIN → ACK → FIN → ACK
+      setTimeout(() => {
+        addLog("Closing connection - FIN", "info");
         enqueueNetworkActivity(
           "request",
           methods.polling.layered.fin.totalSize,
@@ -1703,11 +2148,46 @@ data: {"type":"update","value":42}`,
           "polling",
           { type: "TCP FIN", data: methods.polling.layered.fin }
         );
-      }, 100);
-    }, 900);
+      }, baseDelay + 1100);
+      
+      setTimeout(() => {
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.layered.finAck.totalSize,
+          "TCP ACK",
+          "polling",
+          { type: "TCP ACK", data: methods.polling.layered.finAck }
+        );
+      }, baseDelay + 1200);
+      
+      setTimeout(() => {
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.layered.finServer.totalSize,
+          "TCP FIN (server)",
+          "polling",
+          { type: "TCP FIN (server)", data: methods.polling.layered.finServer }
+        );
+      }, baseDelay + 1300);
+      
+      setTimeout(() => {
+        enqueueNetworkActivity(
+          "request",
+          methods.polling.layered.finAckClient.totalSize,
+          "TCP ACK",
+          "polling",
+          { type: "TCP ACK", data: methods.polling.layered.finAckClient }
+        );
+        addLog(`[Cycle ${cycleNumber}] Connection closed (FIN sequence complete)`, "info");
+        if (cycleIndex < pollCycles.length - 1) {
+          addLog(`Starting next polling cycle...`, "info");
+        }
+      }, baseDelay + 1400);
+    });
   };
 
-  const simulateLongPolling = () => {
+  // @ts-ignore - Reserved for future automatic simulation mode
+  const _simulateLongPolling = () => {
     messageCountRef.current++;
     if (messageCountRef.current === 1) {
       // Setup once for long-poll: TCP + TLS
@@ -1745,7 +2225,10 @@ data: {"type":"update","value":42}`,
           methods.longPolling.layered.tlsClientHello.totalSize,
           "TLS ClientHello",
           "longPolling",
-          { type: "TLS ClientHello", data: methods.longPolling.layered.tlsClientHello }
+          {
+            type: "TLS ClientHello",
+            data: methods.longPolling.layered.tlsClientHello,
+          }
         );
       }, 320);
       setTimeout(() => {
@@ -1755,7 +2238,10 @@ data: {"type":"update","value":42}`,
           methods.longPolling.layered.tlsServerHello.totalSize,
           "TLS ServerHello",
           "longPolling",
-          { type: "TLS ServerHello", data: methods.longPolling.layered.tlsServerHello }
+          {
+            type: "TLS ServerHello",
+            data: methods.longPolling.layered.tlsServerHello,
+          }
         );
       }, 480);
       setTimeout(() => {
@@ -1764,7 +2250,10 @@ data: {"type":"update","value":42}`,
           methods.longPolling.layered.tlsServerFinished.totalSize,
           "TLS Finished (server)",
           "longPolling",
-          { type: "TLS Finished (server)", data: methods.longPolling.layered.tlsServerFinished }
+          {
+            type: "TLS Finished (server)",
+            data: methods.longPolling.layered.tlsServerFinished,
+          }
         );
       }, 550);
       setTimeout(() => {
@@ -1773,41 +2262,213 @@ data: {"type":"update","value":42}`,
           methods.longPolling.layered.tlsClientFinished.totalSize,
           "TLS Finished (client)",
           "longPolling",
-          { type: "TLS Finished (client)", data: methods.longPolling.layered.tlsClientFinished }
+          {
+            type: "TLS Finished (client)",
+            data: methods.longPolling.layered.tlsClientFinished,
+          }
         );
         addLog("TLS secure channel established", "success");
       }, 610);
     }
 
-    setTimeout(() => {
-      enqueueNetworkActivity(
-        "request",
-        methods.longPolling.requestSize,
-        `Long Poll #${messageCountRef.current}`,
-        "longPolling",
-        { type: `Long Poll Request #${messageCountRef.current}`, data: methods.longPolling.layered.request }
-      );
-      addLog(`Sending long-poll request (timeout: 30s)`, "request");
-      addLog("Server holds connection open...", "waiting");
-    }, messageCountRef.current === 1 ? 700 : 50);
-
-    setTimeout(() => {
-      enqueueNetworkActivity(
-        "response",
-        methods.longPolling.responseSize,
-        "Data arrived!",
-        "longPolling",
-        { type: "Long Poll Response", data: methods.longPolling.layered.response }
-      );
-      addLog(
-        `✓ Server responds with data (${methods.longPolling.responseSize} bytes)`,
-        "data"
-      );
-      addLog("Immediately reconnecting...", "info");
-    }, 1500);
+    const state = longPollingStateRef.current;
+    const pollDelay = messageCountRef.current === 1 ? 700 : 50;
+    
+    setTimeout(
+      () => {
+        state.pollNumber = messageCountRef.current;
+        state.responseCount = 0;
+        enqueueNetworkActivity(
+          "request",
+          methods.longPolling.requestSize,
+          `Long Poll #${state.pollNumber}`,
+          "longPolling",
+          {
+            type: `Long Poll Request #${state.pollNumber}`,
+            data: methods.longPolling.layered.request,
+          }
+        );
+        addLog(`Sending long-poll request #${state.pollNumber} (timeout: 30s)`, "request");
+        addLog("Server holds connection open...", "waiting");
+        
+        // Multiple waiting states
+        setTimeout(() => {
+          addLog("⏳ Waiting... (5s elapsed)", "waiting");
+        }, pollDelay + 500);
+        setTimeout(() => {
+          addLog("⏳ Waiting... (10s elapsed)", "waiting");
+        }, pollDelay + 1000);
+        setTimeout(() => {
+          addLog("⏳ Waiting... (15s elapsed)", "waiting");
+        }, pollDelay + 1500);
+        
+        // First response arrives
+        setTimeout(() => {
+          state.responseCount++;
+          enqueueNetworkActivity(
+            "response",
+            methods.longPolling.responseSize,
+            `Data arrived! (Response #${state.responseCount})`,
+            "longPolling",
+            {
+              type: `Long Poll Response #${state.responseCount}`,
+              data: methods.longPolling.layered.response,
+            }
+          );
+          addLog(
+            `✓ Server responds with data #${state.responseCount} (${methods.longPolling.responseSize} bytes)`,
+            "data"
+          );
+          addLog("Connection still open, waiting for more data...", "waiting");
+        }, pollDelay + 2000);
+        
+        // More waiting states
+        setTimeout(() => {
+          addLog("⏳ Waiting for more data... (25s elapsed)", "waiting");
+        }, pollDelay + 2500);
+        setTimeout(() => {
+          addLog("⏳ Waiting for more data... (28s elapsed)", "waiting");
+        }, pollDelay + 2800);
+        
+        // Second response arrives
+        setTimeout(() => {
+          state.responseCount++;
+          enqueueNetworkActivity(
+            "response",
+            methods.longPolling.responseSize,
+            `Data arrived! (Response #${state.responseCount})`,
+            "longPolling",
+            {
+              type: `Long Poll Response #${state.responseCount}`,
+              data: methods.longPolling.layered.response,
+            }
+          );
+          addLog(
+            `✓ Server responds with data #${state.responseCount} (${methods.longPolling.responseSize} bytes)`,
+            "data"
+          );
+          addLog("Connection still open, waiting...", "waiting");
+        }, pollDelay + 2900);
+        
+        // Approaching timeout
+        setTimeout(() => {
+          addLog("⏳ Approaching timeout... (29.9s elapsed)", "waiting");
+        }, pollDelay + 2990);
+        
+        // Timeout occurs - connection closes
+        setTimeout(() => {
+          state.isTimeout = true;
+          state.connectionClosed = true;
+          addLog("⏰ Timeout reached (30s) - connection closed by server", "empty");
+          addLog("Connection terminated, reconnecting...", "info");
+          
+          // Reconnection after timeout
+          setTimeout(() => {
+            state.connectionClosed = false;
+            state.pollNumber++;
+            addLog("Reconnecting after timeout...", "handshake");
+            // TCP handshake for reconnection
+            enqueueNetworkActivity(
+              "request",
+              methods.longPolling.layered.syn.totalSize,
+              "TCP SYN",
+              "longPolling",
+              { type: "TCP SYN (reconnect)", data: methods.longPolling.layered.syn }
+            );
+            setTimeout(() => {
+              enqueueNetworkActivity(
+                "response",
+                methods.longPolling.layered.synAck.totalSize,
+                "TCP SYN-ACK",
+                "longPolling",
+                { type: "TCP SYN-ACK (reconnect)", data: methods.longPolling.layered.synAck }
+              );
+            }, 120);
+            setTimeout(() => {
+              enqueueNetworkActivity(
+                "request",
+                methods.longPolling.layered.ack.totalSize,
+                "TCP ACK",
+                "longPolling",
+                { type: "TCP ACK (reconnect)", data: methods.longPolling.layered.ack }
+              );
+              addLog("TCP session re-established", "success");
+            }, 200);
+            setTimeout(() => {
+              addLog("TLS ClientHello (reconnect)", "request");
+              enqueueNetworkActivity(
+                "request",
+                methods.longPolling.layered.tlsClientHello.totalSize,
+                "TLS ClientHello",
+                "longPolling",
+                {
+                  type: "TLS ClientHello (reconnect)",
+                  data: methods.longPolling.layered.tlsClientHello,
+                }
+              );
+            }, 320);
+            setTimeout(() => {
+              addLog("TLS ServerHello (reconnect)", "success");
+              enqueueNetworkActivity(
+                "response",
+                methods.longPolling.layered.tlsServerHello.totalSize,
+                "TLS ServerHello",
+                "longPolling",
+                {
+                  type: "TLS ServerHello (reconnect)",
+                  data: methods.longPolling.layered.tlsServerHello,
+                }
+              );
+            }, 480);
+            setTimeout(() => {
+              enqueueNetworkActivity(
+                "response",
+                methods.longPolling.layered.tlsServerFinished.totalSize,
+                "TLS Finished (server)",
+                "longPolling",
+                {
+                  type: "TLS Finished (server) (reconnect)",
+                  data: methods.longPolling.layered.tlsServerFinished,
+                }
+              );
+            }, 550);
+            setTimeout(() => {
+              enqueueNetworkActivity(
+                "request",
+                methods.longPolling.layered.tlsClientFinished.totalSize,
+                "TLS Finished (client)",
+                "longPolling",
+                {
+                  type: "TLS Finished (client) (reconnect)",
+                  data: methods.longPolling.layered.tlsClientFinished,
+                }
+              );
+              addLog("TLS secure channel re-established", "success");
+              // New long poll request after reconnection
+              setTimeout(() => {
+                enqueueNetworkActivity(
+                  "request",
+                  methods.longPolling.requestSize,
+                  `Long Poll #${state.pollNumber}`,
+                  "longPolling",
+                  {
+                    type: `Long Poll Request #${state.pollNumber}`,
+                    data: methods.longPolling.layered.request,
+                  }
+                );
+                addLog(`Sending long-poll request #${state.pollNumber} (timeout: 30s)`, "request");
+                addLog("Server holds connection open...", "waiting");
+              }, 100);
+            }, 610);
+          }, 500);
+        }, pollDelay + 3000);
+      },
+      pollDelay
+    );
   };
 
-  const simulateSSE = () => {
+  // @ts-ignore - Reserved for future automatic simulation mode
+  const _simulateSSE = () => {
     if (messageCountRef.current === 0) {
       addLog("Opening SSE connection...", "handshake");
       // TCP + TLS setup
@@ -1862,7 +2523,10 @@ data: {"type":"update","value":42}`,
           methods.sse.layered.tlsServerFinished.totalSize,
           "TLS Finished (server)",
           "sse",
-          { type: "TLS Finished (server)", data: methods.sse.layered.tlsServerFinished }
+          {
+            type: "TLS Finished (server)",
+            data: methods.sse.layered.tlsServerFinished,
+          }
         );
       }, 550);
       setTimeout(() => {
@@ -1871,7 +2535,10 @@ data: {"type":"update","value":42}`,
           methods.sse.layered.tlsClientFinished.totalSize,
           "TLS Finished (client)",
           "sse",
-          { type: "TLS Finished (client)", data: methods.sse.layered.tlsClientFinished }
+          {
+            type: "TLS Finished (client)",
+            data: methods.sse.layered.tlsClientFinished,
+          }
         );
       }, 610);
 
@@ -1903,12 +2570,7 @@ data: {"type":"update","value":42}`,
       const n = messageCountRef.current;
 
       // Simulate a small client acknowledgment/control frame
-      enqueueNetworkActivity(
-        "request",
-        40,
-        `Client ACK ${n}`,
-        "sse"
-      );
+      enqueueNetworkActivity("request", 40, `Client ACK ${n}`, "sse");
       addLog(`Client ACK for event ${n}`, "request");
 
       enqueueNetworkActivity(
@@ -1922,47 +2584,683 @@ data: {"type":"update","value":42}`,
     }, 600);
   };
 
-  useEffect(() => {
-    if (isRunning) {
-      const simulate = () => {
-        switch (activeMethod) {
-          case "websocket":
-            simulateWebSocket();
-            break;
-          case "polling":
-            simulatePolling();
-            break;
-          case "longPolling":
-            simulateLongPolling();
-            break;
-          case "sse":
-            simulateSSE();
-            break;
-        }
-      };
-
-      simulate();
-
-      const delay =
-        activeMethod === "polling"
-          ? 3000
-          : activeMethod === "longPolling"
-          ? 4000
-          : 2000;
-
-      intervalRef.current = setInterval(simulate, delay);
-    } else {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
+  // Step-by-step execution functions
+  const executeNextStep = () => {
+    if (!isRunning) {
+      setIsRunning(true);
+      setCurrentStep(0);
     }
 
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
+    switch (activeMethod) {
+      case "websocket":
+        executeWebSocketStep(currentStep);
+        break;
+      case "polling":
+        executePollingStep(currentStep);
+        break;
+      case "longPolling":
+        executeLongPollingStep(currentStep);
+        break;
+      case "sse":
+        executeSSEStep(currentStep);
+        break;
+    }
+    setCurrentStep((prev) => prev + 1);
+  };
+
+  const executeWebSocketStep = (step: number) => {
+    if (step === 0) {
+      addLog("Starting TCP 3-way handshake...", "handshake");
+      enqueueNetworkActivity("request", 54, "TCP SYN", "websocket", {
+        type: "TCP SYN",
+        data: methods.websocket.layered.syn,
+      });
+    } else if (step === 1) {
+      enqueueNetworkActivity("response", 54, "TCP SYN-ACK", "websocket", {
+        type: "TCP SYN-ACK",
+        data: methods.websocket.layered.synAck,
+      });
+    } else if (step === 2) {
+      enqueueNetworkActivity("request", 54, "TCP ACK", "websocket", {
+        type: "TCP ACK",
+        data: methods.websocket.layered.ack,
+      });
+      addLog("TCP session established", "success");
+    } else if (step === 3) {
+      addLog("TLS ClientHello", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.websocket.layered.tlsClientHello.totalSize,
+        "TLS ClientHello",
+        "websocket",
+        {
+          type: "TLS ClientHello",
+          data: methods.websocket.layered.tlsClientHello,
+        }
+      );
+    } else if (step === 4) {
+      addLog("TLS ServerHello + Certificate", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.websocket.layered.tlsServerHello.totalSize,
+        "TLS ServerHello",
+        "websocket",
+        {
+          type: "TLS ServerHello",
+          data: methods.websocket.layered.tlsServerHello,
+        }
+      );
+    } else if (step === 5) {
+      addLog("TLS Finished (server)", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.websocket.layered.tlsServerFinished.totalSize,
+        "TLS Finished (server)",
+        "websocket",
+        {
+          type: "TLS Finished (server)",
+          data: methods.websocket.layered.tlsServerFinished,
+        }
+      );
+    } else if (step === 6) {
+      addLog("TLS Finished (client)", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.websocket.layered.tlsClientFinished.totalSize,
+        "TLS Finished (client)",
+        "websocket",
+        {
+          type: "TLS Finished (client)",
+          data: methods.websocket.layered.tlsClientFinished,
+        }
+      );
+    } else if (step === 7) {
+      addLog("HTTP Upgrade request (GET /chat)", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.websocket.handshake.requestSize,
+        "HTTP Upgrade",
+        "websocket",
+        {
+          type: "WS Handshake Request",
+          data: methods.websocket.layered.handshakeRequest,
+        }
+      );
+    } else if (step === 8) {
+      addLog("HTTP/1.1 101 Switching Protocols", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.websocket.handshake.responseSize,
+        "101 Switching Protocols",
+        "websocket",
+        {
+          type: "WS Handshake Response",
+          data: methods.websocket.layered.handshakeResponse,
+        }
+      );
+      addLog("✓ WebSocket connection established (persistent)", "success");
+    } else {
+      messageCountRef.current++;
+      const n = messageCountRef.current;
+
+      // Randomly decide if client sends (independent decision)
+      const clientSends = Math.random() > 0.5;
+      // Randomly decide if server sends (independent decision)
+      const serverSends = Math.random() > 0.5;
+
+      // Random delays between 50ms and 300ms
+      const clientDelay = Math.random() * 250 + 50;
+      const serverDelay = Math.random() * 250 + 50;
+
+      // Client sends independently
+      if (clientSends) {
+        setTimeout(() => {
+          enqueueNetworkActivity(
+            "request",
+            methods.websocket.message.size,
+            `Frame ${n} (client)`,
+            "websocket",
+            {
+              type: `WS Data Frame #${n} (client)`,
+              data: methods.websocket.layered.dataFrame,
+            }
+          );
+          addLog(
+            `Sent data frame (${methods.websocket.message.size} bytes)`,
+            "request"
+          );
+        }, clientDelay);
       }
-    };
-  }, [isRunning, activeMethod]);
+
+      // Server sends independently
+      if (serverSends) {
+        setTimeout(() => {
+          enqueueNetworkActivity(
+            "response",
+            methods.websocket.message.size,
+            `Frame ${n} (server)`,
+            "websocket",
+            {
+              type: `WS Data Frame #${n} (server)`,
+              data: methods.websocket.layered.dataFrame,
+            }
+          );
+          addLog(
+            `Received data frame (${methods.websocket.message.size} bytes)`,
+            "data"
+          );
+        }, serverDelay);
+      }
+    }
+  };
+
+  const executePollingStep = (step: number) => {
+    // Each complete cycle = 13 steps:
+    // 0-2: TCP 3-way handshake
+    // 3-6: TLS handshake
+    // 7: HTTP Request
+    // 8: HTTP Response
+    // 9-12: FIN sequence (FIN → ACK → FIN → ACK)
+    const STEPS_PER_CYCLE = 13;
+    const cycleIndex = Math.floor(step / STEPS_PER_CYCLE);
+    const stepInCycle = step % STEPS_PER_CYCLE;
+    const maxCycles = 3;
+    
+    if (cycleIndex >= maxCycles) {
+      return; // All cycles completed
+    }
+    
+    pollCycleRef.current = cycleIndex + 1;
+    
+    // TCP 3-way handshake
+    if (stepInCycle === 0) {
+      addLog(`[Cycle ${pollCycleRef.current}] TCP handshake for poll`, "handshake");
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.layered.syn.totalSize,
+        "TCP SYN",
+        "polling",
+        { type: "TCP SYN", data: methods.polling.layered.syn }
+      );
+    } else if (stepInCycle === 1) {
+      enqueueNetworkActivity(
+        "response",
+        methods.polling.layered.synAck.totalSize,
+        "TCP SYN-ACK",
+        "polling",
+        { type: "TCP SYN-ACK", data: methods.polling.layered.synAck }
+      );
+    } else if (stepInCycle === 2) {
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.layered.ack.totalSize,
+        "TCP ACK",
+        "polling",
+        { type: "TCP ACK", data: methods.polling.layered.ack }
+      );
+      addLog("TCP session established", "success");
+    }
+    // TLS handshake
+    else if (stepInCycle === 3) {
+      addLog("TLS ClientHello (poll)", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.layered.tlsClientHello.totalSize,
+        "TLS ClientHello",
+        "polling",
+        {
+          type: "TLS ClientHello",
+          data: methods.polling.layered.tlsClientHello,
+        }
+      );
+    } else if (stepInCycle === 4) {
+      addLog("TLS ServerHello (poll)", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.polling.layered.tlsServerHello.totalSize,
+        "TLS ServerHello",
+        "polling",
+        {
+          type: "TLS ServerHello",
+          data: methods.polling.layered.tlsServerHello,
+        }
+      );
+    } else if (stepInCycle === 5) {
+      addLog("TLS Finished (server)", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.polling.layered.tlsServerFinished.totalSize,
+        "TLS Finished (server)",
+        "polling",
+        {
+          type: "TLS Finished (server)",
+          data: methods.polling.layered.tlsServerFinished,
+        }
+      );
+    } else if (stepInCycle === 6) {
+      addLog("TLS Finished (client)", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.layered.tlsClientFinished.totalSize,
+        "TLS Finished (client)",
+        "polling",
+        {
+          type: "TLS Finished (client)",
+          data: methods.polling.layered.tlsClientFinished,
+        }
+      );
+      addLog("TLS secure channel established", "success");
+    }
+    // HTTP Request
+    else if (stepInCycle === 7) {
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.requestSize,
+        `Poll Request #${pollCycleRef.current}`,
+        "polling",
+        { type: "HTTP GET Request", data: methods.polling.layered.request }
+      );
+      addLog(`Sending GET request #${pollCycleRef.current}`, "request");
+    }
+    // HTTP Response (varies: empty or full)
+    else if (stepInCycle === 8) {
+      // Cycle 1: empty, Cycle 2: full, Cycle 3: empty
+      const hasData = cycleIndex === 1;
+      
+      if (hasData) {
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.responseSize,
+          `200 OK (with data) - Poll #${pollCycleRef.current}`,
+          "polling",
+          {
+            type: "HTTP 200 (with data)",
+            data: methods.polling.layered.responseWithData,
+          }
+        );
+        addLog(
+          `✓ Received new data (${methods.polling.responseSize} bytes) - Poll #${pollCycleRef.current}`,
+          "data"
+        );
+      } else {
+        enqueueNetworkActivity(
+          "response",
+          methods.polling.emptyResponseSize,
+          `200 OK (empty) - Poll #${pollCycleRef.current}`,
+          "polling",
+          { type: "HTTP 200 (empty)", data: methods.polling.layered.response }
+        );
+        addLog(
+          `No new data (${methods.polling.emptyResponseSize} bytes wasted) - Poll #${pollCycleRef.current}`,
+          "empty"
+        );
+      }
+    }
+    // FIN sequence: FIN → ACK → FIN → ACK
+    else if (stepInCycle === 9) {
+      addLog("Closing connection - FIN", "info");
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.layered.fin.totalSize,
+        "TCP FIN",
+        "polling",
+        { type: "TCP FIN", data: methods.polling.layered.fin }
+      );
+    } else if (stepInCycle === 10) {
+      enqueueNetworkActivity(
+        "response",
+        methods.polling.layered.finAck.totalSize,
+        "TCP ACK",
+        "polling",
+        { type: "TCP ACK", data: methods.polling.layered.finAck }
+      );
+    } else if (stepInCycle === 11) {
+      enqueueNetworkActivity(
+        "response",
+        methods.polling.layered.finServer.totalSize,
+        "TCP FIN (server)",
+        "polling",
+        { type: "TCP FIN (server)", data: methods.polling.layered.finServer }
+      );
+    } else if (stepInCycle === 12) {
+      enqueueNetworkActivity(
+        "request",
+        methods.polling.layered.finAckClient.totalSize,
+        "TCP ACK",
+        "polling",
+        { type: "TCP ACK", data: methods.polling.layered.finAckClient }
+      );
+      addLog(`[Cycle ${pollCycleRef.current}] Connection closed`, "info");
+      if (cycleIndex < maxCycles - 1) {
+        addLog(`Starting next polling cycle...`, "info");
+      }
+    }
+  };
+
+  const executeLongPollingStep = (step: number) => {
+    const state = longPollingStateRef.current;
+    
+    // Initial connection setup (steps 0-6) or reconnection (steps 21-27)
+    const isReconnection = step >= 21 && step <= 27;
+    const connectionStep = isReconnection ? step - 21 : step;
+    
+    if (connectionStep === 0) {
+      if (isReconnection) {
+        addLog("Reconnecting after timeout...", "handshake");
+        state.connectionClosed = false;
+        state.pollNumber++;
+      } else {
+        messageCountRef.current++;
+        state.pollNumber = 1;
+        state.responseCount = 0;
+        state.isTimeout = false;
+        state.connectionClosed = false;
+        addLog("TCP handshake (long poll)", "handshake");
+      }
+      enqueueNetworkActivity(
+        "request",
+        methods.longPolling.layered.syn.totalSize,
+        "TCP SYN",
+        "longPolling",
+        { type: "TCP SYN", data: methods.longPolling.layered.syn }
+      );
+    } else if (connectionStep === 1) {
+      enqueueNetworkActivity(
+        "response",
+        methods.longPolling.layered.synAck.totalSize,
+        "TCP SYN-ACK",
+        "longPolling",
+        { type: "TCP SYN-ACK", data: methods.longPolling.layered.synAck }
+      );
+    } else if (connectionStep === 2) {
+      enqueueNetworkActivity(
+        "request",
+        methods.longPolling.layered.ack.totalSize,
+        "TCP ACK",
+        "longPolling",
+        { type: "TCP ACK", data: methods.longPolling.layered.ack }
+      );
+      addLog("TCP session established", "success");
+    } else if (connectionStep === 3) {
+      addLog("TLS ClientHello (long poll)", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.longPolling.layered.tlsClientHello.totalSize,
+        "TLS ClientHello",
+        "longPolling",
+        {
+          type: "TLS ClientHello",
+          data: methods.longPolling.layered.tlsClientHello,
+        }
+      );
+    } else if (connectionStep === 4) {
+      addLog("TLS ServerHello (long poll)", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.longPolling.layered.tlsServerHello.totalSize,
+        "TLS ServerHello",
+        "longPolling",
+        {
+          type: "TLS ServerHello",
+          data: methods.longPolling.layered.tlsServerHello,
+        }
+      );
+    } else if (connectionStep === 5) {
+      enqueueNetworkActivity(
+        "response",
+        methods.longPolling.layered.tlsServerFinished.totalSize,
+        "TLS Finished (server)",
+        "longPolling",
+        {
+          type: "TLS Finished (server)",
+          data: methods.longPolling.layered.tlsServerFinished,
+        }
+      );
+    } else if (connectionStep === 6) {
+      enqueueNetworkActivity(
+        "request",
+        methods.longPolling.layered.tlsClientFinished.totalSize,
+        "TLS Finished (client)",
+        "longPolling",
+        {
+          type: "TLS Finished (client)",
+          data: methods.longPolling.layered.tlsClientFinished,
+        }
+      );
+      addLog("TLS secure channel established", "success");
+    } 
+    // First long poll request
+    else if (step === 7) {
+      enqueueNetworkActivity(
+        "request",
+        methods.longPolling.requestSize,
+        `Long Poll #${state.pollNumber}`,
+        "longPolling",
+        {
+          type: `Long Poll Request #${state.pollNumber}`,
+          data: methods.longPolling.layered.request,
+        }
+      );
+      addLog(`Sending long-poll request #${state.pollNumber} (timeout: 30s)`, "request");
+      addLog("Server holds connection open...", "waiting");
+    }
+    // Multiple waiting states (steps 8-11)
+    else if (step === 8) {
+      addLog("⏳ Waiting... (5s elapsed)", "waiting");
+    } else if (step === 9) {
+      addLog("⏳ Waiting... (10s elapsed)", "waiting");
+    } else if (step === 10) {
+      addLog("⏳ Waiting... (15s elapsed)", "waiting");
+    } else if (step === 11) {
+      addLog("⏳ Waiting... (20s elapsed)", "waiting");
+    }
+    // First response arrives
+    else if (step === 12) {
+      state.responseCount++;
+      enqueueNetworkActivity(
+        "response",
+        methods.longPolling.responseSize,
+        `Data arrived! (Response #${state.responseCount})`,
+        "longPolling",
+        {
+          type: `Long Poll Response #${state.responseCount}`,
+          data: methods.longPolling.layered.response,
+        }
+      );
+      addLog(
+        `✓ Server responds with data #${state.responseCount} (${methods.longPolling.responseSize} bytes)`,
+        "data"
+      );
+      addLog("Connection still open, waiting for more data...", "waiting");
+    }
+    // More waiting states (steps 13-15)
+    else if (step === 13) {
+      addLog("⏳ Waiting for more data... (25s elapsed)", "waiting");
+    } else if (step === 14) {
+      addLog("⏳ Waiting for more data... (28s elapsed)", "waiting");
+    } else if (step === 15) {
+      addLog("⏳ Waiting for more data... (29s elapsed)", "waiting");
+    }
+    // Second response arrives
+    else if (step === 16) {
+      state.responseCount++;
+      enqueueNetworkActivity(
+        "response",
+        methods.longPolling.responseSize,
+        `Data arrived! (Response #${state.responseCount})`,
+        "longPolling",
+        {
+          type: `Long Poll Response #${state.responseCount}`,
+          data: methods.longPolling.layered.response,
+        }
+      );
+      addLog(
+        `✓ Server responds with data #${state.responseCount} (${methods.longPolling.responseSize} bytes)`,
+        "data"
+      );
+      addLog("Connection still open, waiting...", "waiting");
+    }
+    // More waiting states before timeout (steps 17-19)
+    else if (step === 17) {
+      addLog("⏳ Waiting... (29.5s elapsed)", "waiting");
+    } else if (step === 18) {
+      addLog("⏳ Waiting... (29.8s elapsed)", "waiting");
+    } else if (step === 19) {
+      addLog("⏳ Approaching timeout... (29.9s elapsed)", "waiting");
+    }
+    // Timeout occurs - connection closes
+    else if (step === 20) {
+      state.isTimeout = true;
+      state.connectionClosed = true;
+      addLog("⏰ Timeout reached (30s) - connection closed by server", "empty");
+      addLog("Connection terminated, need to reconnect", "info");
+    }
+    // Reconnection handshake (steps 21-27) - handled above
+    // New long poll request after reconnection
+    else if (step === 28) {
+      enqueueNetworkActivity(
+        "request",
+        methods.longPolling.requestSize,
+        `Long Poll #${state.pollNumber}`,
+        "longPolling",
+        {
+          type: `Long Poll Request #${state.pollNumber}`,
+          data: methods.longPolling.layered.request,
+        }
+      );
+      addLog(`Sending long-poll request #${state.pollNumber} (timeout: 30s)`, "request");
+      addLog("Server holds connection open...", "waiting");
+    }
+    // Waiting states after reconnection (steps 29-32)
+    else if (step === 29) {
+      addLog("⏳ Waiting... (5s elapsed)", "waiting");
+    } else if (step === 30) {
+      addLog("⏳ Waiting... (10s elapsed)", "waiting");
+    } else if (step === 31) {
+      addLog("⏳ Waiting... (15s elapsed)", "waiting");
+    } else if (step === 32) {
+      addLog("⏳ Waiting... (20s elapsed)", "waiting");
+    }
+    // Response after reconnection
+    else if (step === 33) {
+      state.responseCount++;
+      enqueueNetworkActivity(
+        "response",
+        methods.longPolling.responseSize,
+        `Data arrived! (Response #${state.responseCount})`,
+        "longPolling",
+        {
+          type: `Long Poll Response #${state.responseCount}`,
+          data: methods.longPolling.layered.response,
+        }
+      );
+      addLog(
+        `✓ Server responds with data #${state.responseCount} (${methods.longPolling.responseSize} bytes)`,
+        "data"
+      );
+      addLog("Immediately reconnecting for next poll...", "info");
+    }
+  };
+
+  const executeSSEStep = (step: number) => {
+    if (step === 0) {
+      addLog("Opening SSE connection...", "handshake");
+      enqueueNetworkActivity(
+        "request",
+        methods.sse.layered.syn.totalSize,
+        "TCP SYN",
+        "sse",
+        { type: "TCP SYN", data: methods.sse.layered.syn }
+      );
+    } else if (step === 1) {
+      enqueueNetworkActivity(
+        "response",
+        methods.sse.layered.synAck.totalSize,
+        "TCP SYN-ACK",
+        "sse",
+        { type: "TCP SYN-ACK", data: methods.sse.layered.synAck }
+      );
+    } else if (step === 2) {
+      enqueueNetworkActivity(
+        "request",
+        methods.sse.layered.ack.totalSize,
+        "TCP ACK",
+        "sse",
+        { type: "TCP ACK", data: methods.sse.layered.ack }
+      );
+    } else if (step === 3) {
+      addLog("TLS ClientHello (sse)", "request");
+      enqueueNetworkActivity(
+        "request",
+        methods.sse.layered.tlsClientHello.totalSize,
+        "TLS ClientHello",
+        "sse",
+        { type: "TLS ClientHello", data: methods.sse.layered.tlsClientHello }
+      );
+    } else if (step === 4) {
+      addLog("TLS ServerHello (sse)", "success");
+      enqueueNetworkActivity(
+        "response",
+        methods.sse.layered.tlsServerHello.totalSize,
+        "TLS ServerHello",
+        "sse",
+        { type: "TLS ServerHello", data: methods.sse.layered.tlsServerHello }
+      );
+    } else if (step === 5) {
+      enqueueNetworkActivity(
+        "response",
+        methods.sse.layered.tlsServerFinished.totalSize,
+        "TLS Finished (server)",
+        "sse",
+        {
+          type: "TLS Finished (server)",
+          data: methods.sse.layered.tlsServerFinished,
+        }
+      );
+    } else if (step === 6) {
+      enqueueNetworkActivity(
+        "request",
+        methods.sse.layered.tlsClientFinished.totalSize,
+        "TLS Finished (client)",
+        "sse",
+        {
+          type: "TLS Finished (client)",
+          data: methods.sse.layered.tlsClientFinished,
+        }
+      );
+    } else if (step === 7) {
+      enqueueNetworkActivity(
+        "request",
+        methods.sse.requestSize,
+        "SSE Connect",
+        "sse",
+        { type: "SSE Connect", data: methods.sse.layered.connect }
+      );
+    } else if (step === 8) {
+      addLog("✓ SSE stream established (persistent)", "success");
+      addLog("Server can now push events...", "info");
+      enqueueNetworkActivity(
+        "response",
+        methods.sse.layered.streamOpen.totalSize,
+        "SSE Stream Open",
+        "sse",
+        { type: "SSE Stream Open", data: methods.sse.layered.streamOpen }
+      );
+    } else {
+      messageCountRef.current++;
+      const n = messageCountRef.current;
+      enqueueNetworkActivity("request", 40, `Client ACK ${n}`, "sse");
+      addLog(`Client ACK for event ${n}`, "request");
+      enqueueNetworkActivity(
+        "response",
+        methods.sse.eventSize,
+        `Event ${n}`,
+        "sse",
+        { type: `SSE Event #${n}`, data: methods.sse.layered.event }
+      );
+      addLog(`Received SSE event (${methods.sse.eventSize} bytes)`, "data");
+    }
+  };
 
   const reset = () => {
     setConnectionLog([]);
@@ -1970,17 +3268,27 @@ data: {"type":"update","value":42}`,
     setPackets([]);
     setSelectedPacket(null);
     messageCountRef.current = 0;
+    setCurrentStep(0);
     setTotalBytes({
       websocket: 0,
       polling: 0,
       longPolling: 0,
       sse: 0,
     });
+    // Reset long polling state
+    longPollingStateRef.current = {
+      pollNumber: 0,
+      responseCount: 0,
+      isTimeout: false,
+      connectionClosed: false,
+    };
     // stop interval immediately and clear queued animations
     if (intervalRef.current) {
       clearInterval(intervalRef.current);
       intervalRef.current = null;
     }
+    stepTimeoutRefs.current.forEach((timeout) => clearTimeout(timeout));
+    stepTimeoutRefs.current = [];
     activityQueueRef.current = [];
     isAnimatingRef.current = false;
     setIsRunning(false);
@@ -2252,6 +3560,7 @@ data: {"type":"update","value":42}`,
                 key={key}
                 onClick={() => {
                   setActiveMethod(key as MethodKey);
+                  setCurrentStep(0);
                   reset();
                 }}
                 className={`p-4 rounded-lg transition-all ${
@@ -2277,14 +3586,10 @@ data: {"type":"update","value":42}`,
         {/* Controls */}
         <div className="flex gap-4 mb-6 justify-center">
           <button
-            onClick={() => setIsRunning(!isRunning)}
-            className={`px-8 py-3 rounded-lg font-semibold transition-all ${
-              isRunning
-                ? "bg-red-500 hover:bg-red-600"
-                : "bg-green-500 hover:bg-green-600"
-            }`}
+            onClick={executeNextStep}
+            className="px-8 py-3 rounded-lg font-semibold transition-all bg-green-500 hover:bg-green-600"
           >
-            {isRunning ? "Stop" : "Start Simulation"}
+            {currentStep === 0 ? "Start Simulation" : "Next"}
           </button>
           <button
             onClick={reset}
