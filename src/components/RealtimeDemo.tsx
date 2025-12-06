@@ -2569,10 +2569,6 @@ data: {"type":"update","value":42}`,
       messageCountRef.current++;
       const n = messageCountRef.current;
 
-      // Simulate a small client acknowledgment/control frame
-      enqueueNetworkActivity("request", 40, `Client ACK ${n}`, "sse");
-      addLog(`Client ACK for event ${n}`, "request");
-
       enqueueNetworkActivity(
         "response",
         methods.sse.eventSize,
@@ -3249,8 +3245,6 @@ data: {"type":"update","value":42}`,
     } else {
       messageCountRef.current++;
       const n = messageCountRef.current;
-      enqueueNetworkActivity("request", 40, `Client ACK ${n}`, "sse");
-      addLog(`Client ACK for event ${n}`, "request");
       enqueueNetworkActivity(
         "response",
         methods.sse.eventSize,
